@@ -138,7 +138,7 @@ CLAUDE_TIMEOUT = max(30, _int("CLAUDE_TIMEOUT", 120))         # bitta javobni ku
 # CLAUDE_CODE_OAUTH_TOKEN sifatida bering — Claude uni o'zi o'qiydi (MAXFIY!)
 # --- 🧠 Shaxsiy yordamchi (botga oddiy tilda topshiriq: savol, rasm, budilnik, eslatma) ---
 ASSISTANT_WEB = _bool("ASSISTANT_WEB", True)        # Claude kerak bo'lsa internetdan qidiradi
-# Rasm chizish: pollinations.ai. Bepul kalit (enter.pollinations.ai) bo'lsa — tezroq va cheklovsiz
+# Rasm chizish kalitsiz ishlaydi (pollinations.ai, zaxira — AI Horde). Kalit ixtiyoriy: bo'lsa — 45 s kutishsiz.
 POLLINATIONS_KEY = _str("POLLINATIONS_KEY")
 ALARM_RING_SECONDS = max(30, _int("ALARM_RING_SECONDS", 60))    # budilnik har necha soniyada qayta jiringlaydi
 ALARM_CALL_SECONDS = max(60, _int("ALARM_CALL_SECONDS", 120))   # 2-akkauntdan qo'ng'iroq oralig'i

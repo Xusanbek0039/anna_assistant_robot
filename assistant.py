@@ -19,6 +19,8 @@ from collections import deque
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
+
 import ai
 import config
 import storage
@@ -162,10 +164,7 @@ async def handle(uid: int, text: str, image: tuple[bytes, str] | None = None) ->
             out["text"] = reply or "🎨 Tayyor"
         except Exception as e:
             log.warning("Rasm chizilmadi (%s: %s)", type(e).__name__, e)
-            out["text"] = ("❌ Rasm servisi hozir javob bermadi. Birozdan keyin qayta urinib ko'ring."
-                           + ("" if config.POLLINATIONS_KEY else
-                              "\nℹ️ Barqaror ishlashi uchun enter.pollinations.ai dan bepul kalit olib, "
-                              ".env ga POLLINATIONS_KEY=... qo'shing."))
+            out["text"] = "❌ Rasm servislari hozir band. Bir-ikki daqiqadan keyin qayta so'rab ko'ring."
     elif action == "list":
         out["text"] = await list_text(uid)
     elif action == "cancel":
@@ -177,29 +176,100 @@ async def handle(uid: int, text: str, image: tuple[bytes, str] | None = None) ->
 
 
 # ---------- 🎨 rasm ----------
-async def draw(prompt: str) -> bytes:
-    """pollinations.ai orqali rasm (JPEG/PNG baytlari). Kalit bo'lsa — yangi API, bo'lmasa — kalitsiz eski API."""
-    import httpx
+_draw_lock = asyncio.Lock()
+_last_free_draw = 0.0          # kalitsiz pollinations: 1 ta rasm / 45 s (IP bo'yicha)
+FREE_GAP = 46
+HORDE_MAX_WAIT = 420           # zaxira (AI Horde) navbati uchun ko'pi bilan 7 daqiqa
 
+
+def _is_image(r) -> bool:
+    return r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and bool(r.content)
+
+
+def _retry_after(r) -> float:
+    m = re.search(r"[Rr]etry after (\d+)", r.text or "")
+    return float(m.group(1)) + 2 if m else float(FREE_GAP)
+
+
+async def _pollinations(client, prompt: str) -> bytes:
+    """pollinations.ai — kalitsiz ishlaydi. Limitga tushsa kutib qayta urinadi."""
+    global _last_free_draw
     q = urllib.parse.quote(prompt[:900], safe="")
-    seed = random.randint(1, 10**9)
-    attempts = []
-    if config.POLLINATIONS_KEY:
-        attempts.append((f"https://gen.pollinations.ai/image/{q}?model=flux&width=1024&height=1024&nologo=true"
-                         f"&seed={seed}", {"Authorization": f"Bearer {config.POLLINATIONS_KEY}"}))
-    attempts.append((f"https://image.pollinations.ai/prompt/{q}?width=1024&height=1024&nologo=true&seed={seed}", {}))
     last = "?"
-    async with httpx.AsyncClient(timeout=180, follow_redirects=True) as client:
-        for url, headers in attempts:
+    for attempt in range(4):
+        seed = random.randint(1, 10**9)
+        if config.POLLINATIONS_KEY:
+            url = f"https://gen.pollinations.ai/image/{q}?model=flux&width=1024&height=1024&nologo=true&seed={seed}"
+            headers = {"Authorization": f"Bearer {config.POLLINATIONS_KEY}"}
+        else:
+            wait = _last_free_draw + FREE_GAP - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            url = (f"https://image.pollinations.ai/prompt/{q}?model=flux&width=1024&height=1024"
+                   f"&nologo=true&seed={seed}")
+            headers = {}
+        try:
+            r = await client.get(url, headers=headers)
+        except httpx.HTTPError as e:
+            last = type(e).__name__
+            await asyncio.sleep(5 * (attempt + 1))
+            continue
+        _last_free_draw = time.monotonic()
+        if _is_image(r):
+            return r.content
+        last = f"HTTP {r.status_code}"
+        if r.status_code in (402, 429):
+            await asyncio.sleep(min(_retry_after(r), 90))
+        elif r.status_code >= 500:
+            await asyncio.sleep(8 * (attempt + 1))
+        else:
+            break
+    raise RuntimeError(f"pollinations: {last}")
+
+
+async def _horde(client, prompt: str) -> bytes:
+    """Zaxira: AI Horde (aihorde.net) — anonim, kalitsiz, lekin navbat sekin."""
+    h = {"apikey": "0000000000", "Client-Agent": "anna-assistant:2:anon"}
+    r = await client.post("https://aihorde.net/api/v2/generate/async", headers=h, json={
+        "prompt": prompt[:900], "r2": True,
+        "params": {"width": 512, "height": 512, "steps": 25, "n": 1}})
+    jid = (r.json() or {}).get("id") if r.status_code in (200, 202) else None
+    if not jid:
+        raise RuntimeError(f"horde: HTTP {r.status_code}")
+    deadline = time.monotonic() + HORDE_MAX_WAIT
+    while time.monotonic() < deadline:
+        await asyncio.sleep(10)
+        try:
+            c = (await client.get(f"https://aihorde.net/api/v2/generate/check/{jid}", headers=h)).json()
+        except Exception:
+            continue
+        if c.get("faulted") or c.get("is_possible") is False:
+            break
+        if c.get("done"):
+            gens = (await client.get(f"https://aihorde.net/api/v2/generate/status/{jid}", headers=h)).json()
+            for g in gens.get("generations") or []:
+                img = await client.get(g.get("img") or "")
+                if img.status_code == 200 and img.content:
+                    return img.content
+            break
+    try:
+        await client.delete(f"https://aihorde.net/api/v2/generate/status/{jid}", headers=h)
+    except Exception:
+        pass
+    raise RuntimeError("horde: vaqt tugadi")
+
+
+async def draw(prompt: str) -> bytes:
+    """Rasm chizadi (kalitsiz): avval pollinations.ai, bo'lmasa AI Horde. Rasm baytlarini qaytaradi."""
+    errors = []
+    async with _draw_lock, httpx.AsyncClient(timeout=180, follow_redirects=True) as client:
+        for source in (_pollinations, _horde):
             try:
-                r = await client.get(url, headers=headers)
-            except httpx.HTTPError as e:
-                last = type(e).__name__
-                continue
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and r.content:
-                return r.content
-            last = f"HTTP {r.status_code}"
-    raise RuntimeError(f"rasm servisi: {last}")
+                return await source(client, prompt)
+            except Exception as e:
+                errors.append(f"{type(e).__name__}: {e}")
+                log.warning("Rasm manbasi ishlamadi (%s)", errors[-1])
+    raise RuntimeError("; ".join(errors))
 
 
 # ---------- ⏰ budilnik va eslatmalar ----------

@@ -123,3 +123,41 @@ def test_daily_reminder_moves_to_tomorrow():
         assert left and left[0]["id"] == item["id"] and left[0]["at"] > time.time() + 86000
 
     run(scenario())
+
+
+def test_pollinations_waits_on_free_limit_then_succeeds(monkeypatch):
+    import httpx
+    calls, sleeps = [], []
+
+    def handler(request):
+        calls.append(str(request.url))
+        if len(calls) == 1:
+            return httpx.Response(402, json={"error": {"message": "Free limit reached. Retry after 36s"}})
+        return httpx.Response(200, content=b"\xff\xd8img", headers={"content-type": "image/jpeg"})
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+
+    monkeypatch.setattr(assistant.config, "POLLINATIONS_KEY", "")
+    monkeypatch.setattr(assistant.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(assistant, "_last_free_draw", 0.0)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await assistant._pollinations(c, "a cat")
+
+    assert run(go()) == b"\xff\xd8img"
+    assert len(calls) == 2 and "image.pollinations.ai" in calls[0]
+    assert 38 in sleeps
+
+
+def test_draw_falls_back_to_horde(monkeypatch):
+    async def bad(client, prompt):
+        raise RuntimeError("pollinations: HTTP 503")
+
+    async def good(client, prompt):
+        return b"horde"
+
+    monkeypatch.setattr(assistant, "_pollinations", bad)
+    monkeypatch.setattr(assistant, "_horde", good)
+    assert run(assistant.draw("x")) == b"horde"
