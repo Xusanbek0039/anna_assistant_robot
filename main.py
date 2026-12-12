@@ -9,6 +9,7 @@ import ai
 import archive
 import assistant
 import backup
+import blocked
 import channels
 import cold
 import config
@@ -309,6 +310,9 @@ async def _run(startup_hb: asyncio.Task | None = None) -> None:
         supervise("Guruh xabarlarini klonlash", groups.run()),
         supervise("Haftalik chat hisoboti", weekly.run(control_bot.send_weekly, control_bot.account_slots)),
     ]
+    if config.BLOCK_WATCH_ENABLED:   # 🚫 kimdir bloklasa — botga xabar
+        blocked.setup(user, control_bot.send_html)
+        background.append(supervise("Blok kuzatuvi", blocked.run(user, control_bot.send_html)))
     if config.REPORT_ENABLED:
         background.append(supervise("Kunlik hisobot", report.run(control_bot.send_html, control_bot.account_slots)))
     if config.FINANCE_ENABLED:

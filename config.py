@@ -165,6 +165,11 @@ BUSY_HOURS = _str("BUSY_HOURS")  # masalan: "Mon-Fri 09:00-18:00; Sat 10:00-14:0
 OWNER_ACTIVE_MINUTES = _int("OWNER_ACTIVE_MINUTES", 10)  # shuncha vaqt ichida yozgan bo'lsangiz — faol
 CALENDAR_ICS_URL = _str("CALENDAR_ICS_URL")  # Google Calendar "maxfiy iCal manzili" (maxfiy!)
 
+# --- 🚫 Kim bloklaganini kuzatish (blocked.py) ---
+BLOCK_WATCH_ENABLED = _bool("BLOCK_WATCH_ENABLED", True)
+BLOCK_CHECK_MINUTES = _int("BLOCK_CHECK_MINUTES", 30)   # zaxira tekshiruv oralig'i
+BLOCK_SCAN_DIALOGS = _int("BLOCK_SCAN_DIALOGS", 500)    # nechta oxirgi chat ko'riladi
+
 # --- Kunlik hisobot ---
 REPORT_ENABLED = _bool("REPORT_ENABLED", True)
 REPORT_TIME = _str("REPORT_TIME", "21:00")  # Toshkent vaqti bilan
